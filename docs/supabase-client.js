@@ -174,18 +174,31 @@ function adaptarDecisao(d) {
   };
 }
 
+// A API devolve no máximo 1.000 linhas por vez; busca em páginas até acabar.
+// `consulta` precisa ter uma ordenação estável (terminar em id).
+async function lerTudo(consulta) {
+  const PAGINA = 1000;
+  const tudo = [];
+  for (;;) {
+    const { data, error } = await consulta().range(tudo.length, tudo.length + PAGINA - 1);
+    if (error) throw error;
+    tudo.push(...data);
+    if (data.length < PAGINA) return tudo;
+  }
+}
+
 async function supaLerDecisoesSemana(semana) {
-  const { data, error } = await supabaseClient
+  const data = await lerTudo(() => supabaseClient
     .from('decisoes')
     .select('id, tipo_assistido, nome_assistido, sexo, telefone, quer_integracao, motivo_nao_integracao, observacoes, semana, capelao_id, equipes(nome)')
-    .eq('semana', semana)
-    .order('created_at', { ascending: true });
-  if (error) throw error;
+    .eq('inicio_semana', semana)
+    .order('created_at', { ascending: true })
+    .order('id'));
   return data.map(adaptarDecisao);
 }
 
 // Lança um erro com `.duplicata = true` quando a constraint única do banco
-// (telefone_normalizado + semana) rejeita a gravação -- é a defesa real
+// (telefone_normalizado + inicio_semana) rejeita a gravação -- é a defesa real
 // contra a condição de corrida do sistema antigo; a checagem no cliente é
 // só uma otimização de UX pra não esperar o round-trip.
 //
@@ -299,7 +312,7 @@ function adaptarIntegracao(i) {
 }
 
 async function supaLerIntegracao() {
-  const { data, error } = await supabaseClient
+  const data = await lerTudo(() => supabaseClient
     .from('integracoes')
     .select(`
       id, integrado,
@@ -310,8 +323,8 @@ async function supaLerIntegracao() {
         equipe:equipes!equipe_id(nome, hospital)
       )
     `)
-    .order('created_at', { ascending: true });
-  if (error) throw error;
+    .order('created_at', { ascending: true })
+    .order('id'));
   return data.map(adaptarIntegracao);
 }
 
@@ -349,7 +362,7 @@ async function supaVerificarPresencaSemana(membroId, semana) {
     .from('presenca')
     .select('hora')
     .eq('membro_id', membroId)
-    .eq('semana', semana)
+    .eq('inicio_semana', semana)
     .maybeSingle();
   if (error) throw error;
   return data ? { registrado: true, hora: (data.hora || '').slice(0, 5) } : { registrado: false };
@@ -404,11 +417,10 @@ async function supaLerResumos() {
 // isso contamos as decisões aqui, no momento do salvar, em vez de deixar
 // como coluna calculada.
 async function supaGravarResumo({ equipeId, dataVisitaISO, liderId, total, fotoUrl }) {
-  const { count, error: errCount } = await supabaseClient
-    .from('decisoes')
-    .select('id', { count: 'exact', head: true })
-    .eq('equipe_id', equipeId)
-    .eq('data_visita', dataVisitaISO);
+  // Conta também as já arquivadas: salvar de novo depois do fechamento da
+  // semana não pode diminuir o número.
+  const { data: count, error: errCount } = await supabaseClient
+    .rpc('contar_decisoes_visita', { p_equipe_id: equipeId, p_data: dataVisitaISO });
   if (errCount) throw errCount;
 
   const lancadas = count || 0;
@@ -438,31 +450,41 @@ async function supaGravarResumo({ equipeId, dataVisitaISO, liderId, total, fotoU
 // direto de `decisoes` -- uma decisão integrada e arquivada nesta mesma
 // semana ainda precisa contar no total, mesmo já tendo sido apagada da
 // tabela detalhada.
-async function supaRelatorioSemana(semana) {
-  const { data, error } = await supabaseClient
-    .from('v_decisoes_stats')
-    .select('sexo, quer_integracao, motivo_nao_integracao, integrado')
-    .eq('semana', semana);
+// O banco devolve grupos já contados (`qtde`), não uma linha por decisão.
+async function supaContagemDecisoes(de, ate) {
+  const { data, error } = await supabaseClient.rpc('contagem_decisoes', { p_de: de, p_ate: ate });
   if (error) throw error;
+  return data;
+}
 
-  const total = data.length;
-  const comIntegracao = data.filter((d) => d.quer_integracao);
-  const semIntegracao = data.filter((d) => !d.quer_integracao);
-  const totalS = comIntegracao.length;
-  const totalN = semIntegracao.length;
-  const integ = comIntegracao.filter((d) => d.integrado).length;
+// As 8 semanas (segundas-feiras, AAAA-MM-DD) que terminam na semana dada
+function ultimasSemanas(semanaAtual) {
+  const [a, m, d] = semanaAtual.split('-').map(Number);
+  const semanas = [];
+  for (let i = 7; i >= 0; i--) semanas.push(new Date(Date.UTC(a, m - 1, d - 7 * i)).toISOString().slice(0, 10));
+  return semanas;
+}
+
+async function supaRelatorioSemana(semana) {
+  const data = await supaContagemDecisoes(semana, semana);
+  const soma = (filtro) => data.filter(filtro).reduce((t, g) => t + g.qtde, 0);
+
+  const total = soma(() => true);
+  const totalS = soma((g) => g.quer_integracao);
+  const totalN = total - totalS;
+  const integ = soma((g) => g.quer_integracao && g.integrado);
   const pend = totalS - integ;
   const pctInteg = totalS ? Math.round((integ / totalS) * 100) : 0;
 
-  const M = data.filter((d) => d.sexo === 'M').length;
-  const F = data.filter((d) => d.sexo === 'F').length;
+  const M = soma((g) => g.sexo === 'M');
+  const F = soma((g) => g.sexo === 'F');
   const pctM = total ? Math.round((M / total) * 100) : 0;
   const pctF = total ? Math.round((F / total) * 100) : 0;
 
   const motivosMap = {};
-  semIntegracao.forEach((d) => {
-    const m = d.motivo_nao_integracao || '(sem motivo)';
-    motivosMap[m] = (motivosMap[m] || 0) + 1;
+  data.filter((g) => !g.quer_integracao).forEach((g) => {
+    const m = g.motivo_nao_integracao || '(sem motivo)';
+    motivosMap[m] = (motivosMap[m] || 0) + g.qtde;
   });
   const motivos = Object.entries(motivosMap)
     .map(([motivo, qtd]) => ({ motivo, qtd, pct: totalN ? Math.round((qtd / totalN) * 100) : 0 }))
@@ -486,16 +508,10 @@ async function supaRelatorioSemana(semana) {
 // contando pro integrador que a fechou, mesmo sem mais existir em
 // `decisoes`.
 async function supaRelatorioHistorico(semanaAtual) {
-  const semanas = [];
-  for (let i = 7; i >= 0; i--) semanas.push(semanaAtual - i);
+  const semanas = ultimasSemanas(semanaAtual);
 
-  const { data, error } = await supabaseClient
-    .from('v_decisoes_stats')
-    .select('semana, integrado, integrador_id')
-    .not('integrador_id', 'is', null)
-    .gte('semana', semanas[0])
-    .lte('semana', semanas[semanas.length - 1]);
-  if (error) throw error;
+  const grupos = await supaContagemDecisoes(semanas[0], semanas[semanas.length - 1]);
+  const data = grupos.filter((g) => g.integrador_id);
 
   const integradorIds = [...new Set(data.map((r) => r.integrador_id))];
   const { data: membrosData, error: errMembros } = await supabaseClient
@@ -507,13 +523,13 @@ async function supaRelatorioHistorico(semanaAtual) {
 
   const porIntegrador = {};
   data.forEach((row) => {
-    const sem = row.semana;
+    const sem = row.inicio_semana;
     if (!semanas.includes(sem)) return;
     const nome = nomePorId[row.integrador_id] || 'Sem integrador';
     porIntegrador[nome] ||= {};
     porIntegrador[nome][sem] ||= { semana: sem, total: 0, integradas: 0 };
-    porIntegrador[nome][sem].total += 1;
-    if (row.integrado) porIntegrador[nome][sem].integradas += 1;
+    porIntegrador[nome][sem].total += row.qtde;
+    if (row.integrado) porIntegrador[nome][sem].integradas += row.qtde;
   });
 
   let lista = Object.entries(porIntegrador).map(([capelao, porSemana]) => {
@@ -542,8 +558,7 @@ async function supaRelatorioHistorico(semanaAtual) {
 // mais "atualizar": a grade é sempre calculada ao vivo em cima de
 // `presenca`/`membro_equipe`, então não há nada pra reconstruir.
 async function supaRelatorioPresenca(semanaAtual) {
-  const semanas = [];
-  for (let i = 7; i >= 0; i--) semanas.push(semanaAtual - i);
+  const semanas = ultimasSemanas(semanaAtual);
   const ultimaSemana = semanas[semanas.length - 1];
 
   const { data: equipes, error: errEquipes } = await supabaseClient
@@ -558,14 +573,14 @@ async function supaRelatorioPresenca(semanaAtual) {
     .eq('membros.ativo', true);
   if (errVinculos) throw errVinculos;
 
-  const { data: presencas, error: errPresenca } = await supabaseClient
+  const presencas = await lerTudo(() => supabaseClient
     .from('presenca')
-    .select('membro_id, equipe_id, semana')
-    .gte('semana', semanas[0])
-    .lte('semana', ultimaSemana);
-  if (errPresenca) throw errPresenca;
+    .select('membro_id, equipe_id, inicio_semana')
+    .gte('inicio_semana', semanas[0])
+    .lte('inicio_semana', ultimaSemana)
+    .order('id'));
 
-  const presencaSet = new Set(presencas.map((p) => `${p.membro_id}_${p.equipe_id}_${p.semana}`));
+  const presencaSet = new Set(presencas.map((p) => `${p.membro_id}_${p.equipe_id}_${p.inicio_semana}`));
   const membrosPorEquipe = {};
   vinculos.forEach((v) => {
     (membrosPorEquipe[v.equipe_id] ||= []).push(v.membros);
@@ -607,11 +622,9 @@ async function supaRelatorioPresenca(semanaAtual) {
 // Comparativo de decisões por mês, incluindo anos anteriores à existência
 // do sistema (2024/2025/início de 2026), guardados em
 // decisoes_resumo_historico já que não há detalhe por trás desses números
-// -- só a contagem apurada manualmente na planilha antiga. A function
-// relatorio_anual_completo() (0010_resumo_historico.sql) resolve por mês
-// se usa dado ao vivo (v_decisoes_stats) ou o número histórico; aqui só
-// decide o intervalo de anos a pedir: do ano mais antigo com número
-// histórico até o ano atual.
+// -- só a contagem apurada na planilha antiga. A function
+// relatorio_anual_completo() (0012_virada_2027.sql) soma esses números com as
+// visitas feitas a partir de 04/01/2027; aqui só decide o intervalo de anos.
 async function supaRelatorioAnual() {
   const anoAtual = new Date().getFullYear();
 
