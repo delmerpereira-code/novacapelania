@@ -35,8 +35,9 @@ o GitHub (que é público):
 - Todas as telas planejadas estão prontas: login, cadastro, equipes, decisões,
   integração, presença, resumo, relatórios, aniversários, fotos, crachá e
   mudança de senha.
-- O banco foi pausado pelo Supabase em 24/10/2026, por falta de uso. Enquanto
-  está pausado, o site abre, mas ninguém consegue entrar.
+- O banco ficou pausado de 24/10 a 31/12/2026, por falta de uso, e já foi
+  religado: site, banco e funções de login respondem. Com ele pausado, o site
+  abre, mas ninguém consegue entrar.
 
 ### O que falta
 
@@ -92,7 +93,7 @@ Navegador (docs/)  ->  Supabase: banco Postgres + 3 Edge Functions
 | `docs/` | O site. **Tudo aqui é público** |
 | `docs/app.js` | Telas e comportamento |
 | `docs/supabase-client.js` | Toda a conversa com o banco |
-| `supabase/migrations/` | Estrutura do banco, em ordem (0001 a 0010) |
+| `supabase/migrations/` | Estrutura do banco, em ordem (0001 a 0011) |
 | `supabase/functions/` | Funções `login`, `mudar-senha` e `criar-membro` |
 | `scripts/` | Importação, publicação de funções e testes |
 | `HISTORICO.md` | Diário da migração: decisões, erros achados e motivos |
