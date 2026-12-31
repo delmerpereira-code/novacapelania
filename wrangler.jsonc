@@ -1,0 +1,10 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  // Hospedagem na Cloudflare (Workers, arquivos estáticos, plano gratuito).
+  // O nome precisa ser igual ao do Worker no painel; define o endereço
+  // capelania-nib.<sua-conta>.workers.dev.
+  "name": "capelania-nib",
+  "compatibility_date": "2026-12-01",
+  // Só a pasta docs/ vai ao ar; scripts/ e supabase/ não são publicados.
+  "assets": { "directory": "./docs" }
+}
