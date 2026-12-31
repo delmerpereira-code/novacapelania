@@ -703,11 +703,22 @@ async function supaLerAniversarios() {
 // resultante é persistida aqui. Só liderança pode editar a foto de outro
 // membro (RLS, ver 0004_membros_lideranca.sql).
 async function supaAtualizarFotoMembro(membroId, fotoUrl) {
-  const { error } = await supabaseClient
+  const { data, error } = await supabaseClient
     .from('membros')
     .update({ foto_url: fotoUrl, updated_at: new Date().toISOString() })
-    .eq('id', membroId);
+    .eq('id', membroId)
+    .select('id');
   if (error) throw error;
+  // Sem permissão, o banco não dá erro: só não altera nenhuma linha.
+  if (!data || !data.length) throw new Error('o banco não gravou a foto. Saia, entre de novo e tente outra vez.');
+}
+
+// Mantém a sessão guardada no navegador com a foto nova da própria pessoa.
+function guardarFotoSessao(fotoUrl) {
+  try {
+    const m = JSON.parse(localStorage.getItem('capelania_membro'));
+    if (m) localStorage.setItem('capelania_membro', JSON.stringify({ ...m, foto_url: fotoUrl }));
+  } catch { /* sem sessão guardada */ }
 }
 
 // ---------------------------------------------------------------------------
