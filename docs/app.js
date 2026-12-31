@@ -189,6 +189,7 @@ function resolverHospital() {
 }
 
 function startSession() {
+  $('lp').value = ''; // não deixa a senha na página: o navegador a juntava com o e-mail do cadastro aberto
   const h = new Date(), sw = getSemana(), dv = calcDv(S.equipe||'');
   S.dv = dv;
   $('h-name').textContent = S.user.nome;
