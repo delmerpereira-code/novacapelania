@@ -188,15 +188,31 @@ function resolverHospital() {
   return (eq && eq.hospital) ? eq.hospital : S.equipe||'';
 }
 
+function renderAvatarInicio() {
+  // Foto já veio junto com o login (S._membroAtual), sem precisar buscar de novo.
+  const fotoUser = (S._membroAtual&&S._membroAtual.foto_url) ? converterUrlFoto(S._membroAtual.foto_url) : '';
+  // Avatar/foto do banner (clicável -> mudar senha, ainda não portado)
+  const av = $('h-av');
+  if(av){
+    av.onclick = function(e){ e.stopPropagation(); abrirMudarSenha(); };
+    av.style.cursor = 'pointer';
+    av.title = 'Mudar senha';
+    if(fotoUser){
+      av.innerHTML = `<img src="${fotoUser}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;pointer-events:none" onerror="if(this.parentElement)this.parentElement.innerHTML='<span style=&quot;font-size:18px;font-weight:700;pointer-events:none&quot;>${ini(S.user.nome)}</span>'">`;
+    } else {
+      av.innerHTML = `<span style="font-size:18px;font-weight:700;pointer-events:none">${ini(S.user.nome)}</span>`;
+    }
+  }
+}
+
 function startSession() {
+  $('lp').value = ''; // não deixa a senha na página: o navegador a juntava com o e-mail do cadastro aberto
   const h = new Date(), sw = getSemana(), dv = calcDv(S.equipe||'');
   S.dv = dv;
   $('h-name').textContent = S.user.nome;
   $('h-eq').textContent   = '📍 ' + S.equipe;
   $('h-dv').textContent   = fD(dv);
   $('h-sw').textContent   = fD(sw.ini).slice(0,5)+' – '+fD(sw.fim).slice(0,5);
-  // Foto já veio junto com o login (S._membroAtual), sem precisar buscar de novo.
-  const fotoUser = (S._membroAtual&&S._membroAtual.foto_url) ? converterUrlFoto(S._membroAtual.foto_url) : '';
 
   const mods = [];
   if(S.user.perfil==='Líder'){
@@ -218,18 +234,7 @@ function startSession() {
   $('sc-home').classList.add('on');
   msg('Bem-vindo(a), '+S.user.nome.split(' ')[0]+'! 🙏','ok');
 
-  // Avatar/foto do banner (clicável -> mudar senha, ainda não portado)
-  const av = $('h-av');
-  if(av){
-    av.onclick = function(e){ e.stopPropagation(); abrirMudarSenha(); };
-    av.style.cursor = 'pointer';
-    av.title = 'Mudar senha';
-    if(fotoUser){
-      av.innerHTML = `<img src="${fotoUser}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;pointer-events:none" onerror="if(this.parentElement)this.parentElement.innerHTML='<span style=&quot;font-size:18px;font-weight:700;pointer-events:none&quot;>${ini(S.user.nome)}</span>'">`;
-    } else {
-      av.innerHTML = `<span style="font-size:18px;font-weight:700;pointer-events:none">${ini(S.user.nome)}</span>`;
-    }
-  }
+  renderAvatarInicio();
   verificarPresencaHoje();
 }
 
@@ -1288,7 +1293,8 @@ function abrirCameraM() {
 
 async function onFotoChangeM(event) {
   const file = event.target.files[0];
-  if(!file || !S.cur) return;
+  const cur = S.cur; // fixa o membro: a pessoa pode trocar de tela durante o envio
+  if(!file || !cur) return;
 
   const prog = $('foto-prog');
   prog.classList.add('on');
@@ -1300,13 +1306,15 @@ async function onFotoChangeM(event) {
 
   try {
     // Upload direto para Cloudinary — sem Apps Script, sem CORS
-    const pin = (S.cur.pin || S.cur.id || 'sem-pin').toString().trim();
+    const pin = (cur.pin || cur.id || 'sem-pin').toString().trim();
     // Comprimir antes de enviar
     const fileComp = await comprimirImagem(file, 800, 0.75);
     const formData = new FormData();
     formData.append('file', fileComp);
     formData.append('upload_preset', CLOUD_PRESET);
-    formData.append('public_id', pin);
+    // Nome novo a cada envio: o Cloudinary não troca um arquivo que já existe
+    // em envio sem assinatura; com o nome fixo, devolvia a foto antiga.
+    formData.append('public_id', pin + '_' + Date.now());
     formData.append('folder', 'capelania/Membros');
 
     const resp = await fetch(CLOUD_URL, {method:'POST', body: formData});
@@ -1315,14 +1323,21 @@ async function onFotoChangeM(event) {
     if(!resp.ok) throw new Error('HTTP ' + resp.status + ' - ' + (data.error?.message||JSON.stringify(data)));
     const fotoUrl = data.secure_url;
     if(!fotoUrl) throw new Error('URL não retornada: ' + JSON.stringify(data));
+    if(data.existing) throw new Error('o Cloudinary devolveu a foto antiga. Tente de novo.');
 
     // Salvar URL no Supabase
-    await supaAtualizarFotoMembro(S.cur.linha, fotoUrl);
-    S.cur.foto = fotoUrl;
+    await supaAtualizarFotoMembro(cur.linha, fotoUrl);
+    cur.foto = fotoUrl;
 
     // Atualizar cache local
-    const idx = S.cadAll.findIndex(x=>x.linha===S.cur.linha);
+    const idx = S.cadAll.findIndex(x=>x.linha===cur.linha);
     if(idx>=0) S.cadAll[idx].foto = fotoUrl;
+    // Foto da própria pessoa: atualiza também a tela inicial e a sessão guardada
+    if(S.user && cur.linha===S.user.codigo){
+      if(S._membroAtual) S._membroAtual.foto_url = fotoUrl;
+      guardarFotoSessao(fotoUrl);
+      renderAvatarInicio();
+    }
     S.cad = S.cadAll.filter(x=>x.sit==='Ativo');
 
     prog.classList.remove('on');
@@ -1331,8 +1346,10 @@ async function onFotoChangeM(event) {
   } catch(e) {
     prog.classList.remove('on');
     console.error('Upload Cloudinary:', e);
+    if(S.cur===cur) fillView(cur); // volta a mostrar a foto que está gravada
     msg('Erro ao salvar foto: ' + e.message, 'er');
   }
+  event.target.value = ''; // permite escolher o mesmo arquivo outra vez
 }
 
 // Converte URL do Drive para formato que funciona no <img>
