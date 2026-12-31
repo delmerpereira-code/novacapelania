@@ -681,7 +681,7 @@ async function salvarDec() {
   S._salvandoDec = true;
   load('Salvando...');
   try {
-    await supaGravarDecisao({
+    const dados = {
       capelaoId: S.user.codigo,
       equipeId: S.equipeId,
       dataVisita: toISODate(S.dv||h),
@@ -689,7 +689,13 @@ async function salvarDec() {
       nome: nm,
       sexo: S.dec.sexo==='Masculino'?'M':'F',
       tel, integ, motivo:mot, obs:det
-    });
+    };
+    // Repetir o mesmo conteúdo após uma falha reusa o id (o banco grava uma vez só).
+    // Conteúdo diferente é outra decisão e ganha id novo.
+    const conteudo = JSON.stringify(dados);
+    if(!S._envioDec || S._envioDec.conteudo!==conteudo) S._envioDec = {id:novoIdDecisao(), conteudo};
+    await supaGravarDecisao({id:S._envioDec.id, ...dados});
+    S._envioDec = null;
     unload();
     // Adicionar à sessão local e renderizar — NÃO fechar o sheet
     S.decSession.push({nm, assistido:S.dec.assistido, integ, tel});

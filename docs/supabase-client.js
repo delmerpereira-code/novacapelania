@@ -196,8 +196,23 @@ async function supaLerDecisoesSemana(semana) {
 // só contador: integrável confirmada e não-integrável são arquivadas
 // juntas; quem ainda não foi integrado continua vivo, pra cobrança
 // continuar na semana seguinte.
-async function supaGravarDecisao({ capelaoId, equipeId, dataVisita, assistido, nome, sexo, tel, integ, motivo, obs }) {
+// O id é gerado no navegador e repetido quando a mesma decisão é reenviada.
+// Sem isso, se a internet cair depois de o banco gravar e antes de a resposta
+// chegar, salvar de novo cria uma segunda decisão -- a constraint de telefone
+// não pega as decisões sem integração, que não guardam telefone.
+function novoIdDecisao() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  // Navegadores antigos (iOS < 15.4) não têm randomUUID
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+async function supaGravarDecisao({ id, capelaoId, equipeId, dataVisita, assistido, nome, sexo, tel, integ, motivo, obs }) {
   const { error } = await supabaseClient.from('decisoes').insert({
+    id,
     capelao_id: capelaoId,
     equipe_id: equipeId,
     data_visita: dataVisita,
@@ -211,6 +226,10 @@ async function supaGravarDecisao({ capelaoId, equipeId, dataVisita, assistido, n
   });
   if (error) {
     if (error.code === '23505') {
+      // Este mesmo envio já tinha sido gravado: é sucesso, não duplicata.
+      const { data: jaGravada } = await supabaseClient
+        .from('decisoes').select('id').eq('id', id).maybeSingle();
+      if (jaGravada) return;
       const dup = new Error('Já existe decisão registrada para este telefone nesta semana.');
       dup.duplicata = true;
       throw dup;
