@@ -80,10 +80,11 @@ function setOpt(id, val) {
   }
 }
 function getSemana() {
-  const h = new Date(), d = h.getDay();
-  const dom = new Date(h); dom.setDate(h.getDate()-d);
-  const sab = new Date(dom); sab.setDate(dom.getDate()+6);
-  return {ini:dom, fim:sab};
+  // Segunda a domingo, igual a inicio_da_semana() no banco
+  const h = new Date();
+  const seg = new Date(h); seg.setDate(h.getDate()-((h.getDay()+6)%7));
+  const dom = new Date(seg); dom.setDate(seg.getDate()+6);
+  return {ini:seg, fim:dom};
 }
 function calcDv(eq) {
   const MAP = {seg:1,ter:2,qua:3,qui:4,sex:5,sab:6,dom:0};
@@ -92,18 +93,13 @@ function calcDv(eq) {
   for(const k in MAP){ if(s.indexOf(k)>=0){ alvo=MAP[k]; break; } }
   const h = new Date();
   if(alvo<0) return h;
-  const dv = new Date(h); dv.setDate(h.getDate()+(alvo-h.getDay()));
+  const dv = new Date(h); dv.setDate(h.getDate()+((alvo+6)%7)-((h.getDay()+6)%7));
   return dv;
 }
-// Calcula semana igual ao Google Sheets NÚMSEMANA(data;2) — semana começa na segunda
-function numSemana(d) {
-  const data = d || new Date();
-  const anoIni = new Date(data.getFullYear(), 0, 1);
-  // Ajustar para segunda como primeiro dia (modo 2 do Sheets)
-  const diaSemAnoIni = anoIni.getDay() || 7; // 1=seg...7=dom
-  const diasPassados = Math.floor((data - anoIni) / 86400000);
-  return Math.ceil((diasPassados + diaSemAnoIni) / 7);
-}
+// A semana é identificada pela data da segunda-feira (AAAA-MM-DD), que não se
+// repete de um ano para o outro como o número da semana.
+function inicioSemana() { return toISODate(getSemana().ini); }
+function rotuloSemana(iso) { const p=(iso||'').split('-'); return p.length===3 ? p[2]+'/'+p[1] : ''; }
 
 function naSemanAtual(str) {
   const p = str.split('/'); if(p.length<3) return false;
@@ -258,7 +254,7 @@ async function verificarPresencaHoje() {
 
   // Consultar servidor pela semana atual + membro
   try {
-    const res = await supaVerificarPresencaSemana(S.user.codigo, numSemana(new Date()));
+    const res = await supaVerificarPresencaSemana(S.user.codigo, inicioSemana());
     if(res.registrado){
       S._presencaRegistrada = true;
       S._presencaHora = res.hora || '';
@@ -319,7 +315,7 @@ async function registrarPresenca() {
       equipeId: S.equipeId,
       data:     toISODate(agora),
       hora,
-      semana:   numSemana(agora)
+      semana:   inicioSemana()
     });
     S._presencaRegistrada = true;
     S._presencaHora = hora;
@@ -681,7 +677,7 @@ async function salvarDec() {
   S._salvandoDec = true;
   load('Salvando...');
   try {
-    await supaGravarDecisao({
+    const dados = {
       capelaoId: S.user.codigo,
       equipeId: S.equipeId,
       dataVisita: toISODate(S.dv||h),
@@ -689,7 +685,13 @@ async function salvarDec() {
       nome: nm,
       sexo: S.dec.sexo==='Masculino'?'M':'F',
       tel, integ, motivo:mot, obs:det
-    });
+    };
+    // Repetir o mesmo conteúdo após uma falha reusa o id (o banco grava uma vez só).
+    // Conteúdo diferente é outra decisão e ganha id novo.
+    const conteudo = JSON.stringify(dados);
+    if(!S._envioDec || S._envioDec.conteudo!==conteudo) S._envioDec = {id:novoIdDecisao(), conteudo};
+    await supaGravarDecisao({id:S._envioDec.id, ...dados});
+    S._envioDec = null;
     unload();
     // Adicionar à sessão local e renderizar — NÃO fechar o sheet
     S.decSession.push({nm, assistido:S.dec.assistido, integ, tel});
@@ -1052,7 +1054,7 @@ async function loadDecSemana() {
   const ls = $('d-lista-semana');
   ls.innerHTML = '<div class="empty"><div class="ei">⏳</div><p>Carregando...</p></div>';
   try {
-    const lista = await supaLerDecisoesSemana(numSemana(new Date()));
+    const lista = await supaLerDecisoesSemana(inicioSemana());
     $('d-total').textContent = lista.length;
     // Guardar mapa uid→decisão para editar/excluir
     S._decMap = {};
@@ -1729,10 +1731,9 @@ async function loadResumo() {
       return;
     }
 
-    // Filtrar apenas semana atual (dom a sáb)
-    const hoje = new Date();
-    const dom  = new Date(hoje); dom.setDate(hoje.getDate()-hoje.getDay()); dom.setHours(0,0,0,0);
-    const sab  = new Date(dom);  sab.setDate(dom.getDate()+6);             sab.setHours(23,59,59,999);
+    // Filtrar apenas semana atual (seg a dom)
+    const {ini, fim} = getSemana();
+    ini.setHours(0,0,0,0); fim.setHours(23,59,59,999);
 
     function parseDataBR(s) {
       if(!s) return null;
@@ -1743,7 +1744,7 @@ async function loadResumo() {
 
     const listaSemana = lista.filter(r => {
       const d = parseDataBR(r.data);
-      return d && d >= dom && d <= sab;
+      return d && d >= ini && d <= fim;
     });
 
     if(!listaSemana.length){
@@ -2097,7 +2098,7 @@ async function loadRelSemana() {
   const ls = $('rel-conteudo');
   ls.innerHTML = '<div class="empty"><div class="ei">⏳</div><p>Carregando...</p></div>';
   try {
-    const d = await supaRelatorioSemana(numSemana(new Date()));
+    const d = await supaRelatorioSemana(inicioSemana());
 
     const total    = d.total    || 0;
     const totalS   = d.totalS   || 0;
@@ -2112,7 +2113,7 @@ async function loadRelSemana() {
     const corInteg = pctInteg>=80?'#27ae60':pctInteg>=50?'#e67e22':'#c0392b';
 
     let html = `
-      <div style="font-size:11px;color:var(--g5);text-align:right;margin-bottom:8px">Semana ${sem}</div>
+      <div style="font-size:11px;color:var(--g5);text-align:right;margin-bottom:8px">Semana de ${rotuloSemana(sem)}</div>
 
       <!-- KPIs principais -->
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">
@@ -2182,7 +2183,7 @@ async function loadRelHistorico() {
   const ls = $('rel-conteudo');
   ls.innerHTML = '<div class="empty"><div class="ei">⏳</div><p>Carregando...</p></div>';
   try {
-    const dados = await supaRelatorioHistorico(numSemana(new Date()));
+    const dados = await supaRelatorioHistorico(inicioSemana());
     const lista = dados.lista || [];
     const semanas = dados.semanas || [];
 
@@ -2213,7 +2214,7 @@ async function loadRelHistorico() {
                  ${altSaldo>0?`<div style="width:100%;height:${altSaldo}px;background:#e74c3c"></div>`:''}`
             }
           </div>
-          <div style="font-size:9px;color:var(--g4);margin-top:2px">${s}</div>
+          <div style="font-size:9px;color:var(--g4);margin-top:2px">${rotuloSemana(s)}</div>
           ${h.total>0?`<div style="font-size:8px;color:var(--g5)">${h.integradas}/${h.total}</div>`:''}
         </div>`;
       }).join('');
@@ -2352,7 +2353,7 @@ async function loadRelPresenca() {
   }
   ls.innerHTML = '<div class="empty"><div class="ei">⏳</div><p>Carregando...</p></div>';
   try {
-    const d = await supaRelatorioPresenca(numSemana(new Date()));
+    const d = await supaRelatorioPresenca(inicioSemana());
     const lista   = d.lista   || [];
     const semanas = d.semanas || [];
 
@@ -2390,7 +2391,7 @@ async function loadRelPresenca() {
     // Grade por equipe
     lista.forEach(eq => {
       const semCols = semanas.length;
-      const thSems  = semanas.map(s=>`<th style="min-width:36px;text-align:center;font-size:10px;color:var(--g5);font-weight:600;padding:4px 2px">${s}</th>`).join('');
+      const thSems  = semanas.map(s=>`<th style="min-width:36px;text-align:center;font-size:10px;color:var(--g5);font-weight:600;padding:4px 2px">${rotuloSemana(s)}</th>`).join('');
       const cor     = eq.pct>=80?'#27ae60':eq.pct>=60?'#e67e22':'#c0392b';
       const ico     = eq.pct>=80?'🟢':eq.pct>=60?'🟡':'🔴';
 
